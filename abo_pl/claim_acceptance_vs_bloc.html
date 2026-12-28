@@ -28,9 +28,14 @@
   .dot:focus { outline:none; }
   .faded .dot { opacity:.18; }
   .faded .dot.on { opacity:1; }
-  .lab { font-size:11px; fill:var(--text); pointer-events:none; }
-  .faded .lab { opacity:.25; }
-  .faded .lab.on { opacity:1; font-weight:600; }
+  .hide-ell .ell { display:none; }
+  .faded .ell { opacity:.35; }
+  .eq { margin-top:20px; font-size:13.5px; border-top:1px solid var(--grid); padding-top:12px; }
+  .eq h3 { font-size:14px; font-weight:600; margin:0 0 8px; }
+  .eq .row { display:flex; flex-wrap:wrap; gap:10px 40px; align-items:center; margin:6px 0; }
+  .eq math { font-size:17px; math-style:normal; }
+  .eq p { color:var(--text2); margin:4px 0; font-size:12.5px; max-width:1100px; }
+  .ellkey { display:inline-flex; gap:12px; align-items:center; }
   .axis text { font-size:11px; fill:var(--text2); }
   .quad { font-size:11px; fill:var(--text2); }
   #tip { position:fixed; pointer-events:none; background:#fff; border:1px solid #d9d9d9; border-radius:8px;
@@ -65,6 +70,8 @@
     <label for="pick">Highlight claim</label>
     <select id="pick"><option value="">— none —</option></select>
     <button id="clear" type="button">Clear</button>
+    <label style="color:var(--text)"><input type="checkbox" id="elltoggle"> Group ellipses</label>
+    <span class="ellkey" id="ellkey"></span>
   </div>
   <div class="controls">
     <div class="legend">
@@ -74,11 +81,31 @@
       <span>colour = bloc association · dot area = actors stating the claim</span>
     </div>
   </div>
-  <div class="panels" id="panels"></div>
+  <div class="panels hide-ell" id="panels"></div>
   <details>
     <summary>Show data table</summary>
     <div class="tablewrap"><table class="data" id="tbl"></table></div>
   </details>
+  <section class="eq" aria-label="Measures">
+    <h3>Measures</h3>
+    <div class="row">
+      <span>Acceptance</span>
+      <math display="inline"><mi>a</mi><mo>=</mo><mfrac><mrow><mi>Y</mi><mo>−</mo><mi>N</mi></mrow><mrow><mi>Y</mi><mo>+</mo><mi>N</mi></mrow></mfrac></math>
+      <span style="color:var(--text2);font-size:12.5px">Y, N = actors (all actors) stating the claim with agreement yes / no</span>
+    </div>
+    <div class="row">
+      <span>Bloc association</span>
+      <math display="inline"><mi>b</mi><mo>=</mo><mfrac><mrow><mi>L</mi><mo>−</mo><mi>R</mi></mrow><mrow><mi>L</mi><mo>+</mo><mi>R</mi></mrow></mfrac><mo>,</mo><mspace width="12px"></mspace>
+        <mi>L</mi><mo>=</mo><mfrac><msub><mi>Y</mi><mi>lib</mi></msub><msub><mi>S</mi><mi>lib</mi></msub></mfrac><mo>+</mo><mfrac><msub><mi>N</mi><mi>res</mi></msub><msub><mi>S</mi><mi>res</mi></msub></mfrac><mo>,</mo><mspace width="12px"></mspace>
+        <mi>R</mi><mo>=</mo><mfrac><msub><mi>Y</mi><mi>res</mi></msub><msub><mi>S</mi><mi>res</mi></msub></mfrac><mo>+</mo><mfrac><msub><mi>N</mi><mi>lib</mi></msub><msub><mi>S</mi><mi>lib</mi></msub></mfrac></math>
+      <span style="color:var(--text2);font-size:12.5px">Y<sub>lib</sub>, N<sub>lib</sub> = liberal-bloc actors stating it yes / no; S<sub>lib</sub> = liberal-bloc size; likewise for the restrictive bloc</span>
+    </div>
+    <p>Group ellipses: use-weighted 95% data ellipses of liberal-side (b &gt; 1/3), restrictive-side (b &lt; −1/3) and
+    shared (|b| ≤ 1/3) claims, weighted by the number of actors stating each claim; groups with fewer than 3 claims get
+    no ellipse; the cross marks the weighted mean. An ellipse describes the spread of the group's claims, not the
+    uncertainty of its mean, and is clipped to the plot area. Mirror claims are merged in the codebook, so N usually
+    means the opposite claim is being made.</p>
+  </section>
   <p class="foot">Top-level argument claims with ≥ 10 actor uses over all terms. Acceptance over all actors; bloc association
   over the liberal and restrictive blocs (signed-Leiden communities labelled by members' positions). 95% intervals: bootstrap
   over actors. Source: analysis/frame_triads/output/coalition/claim_acceptance_by_group.csv, claim_bloc_score_by_group.csv.</p>
@@ -89,7 +116,7 @@
 (function () {
   const D = JSON.parse(document.getElementById("data").textContent);
   const NS = "http://www.w3.org/2000/svg";
-  const W = 430, H = 400, M = {l: 84, r: 14, t: 14, b: 50};
+  const W = 430, H = 420, M = {l: 84, r: 14, t: 40, b: 50};
   const sx = v => M.l + (v + 1.25) / 2.5 * (W - M.l - M.r);
   const sy = v => M.t + (1.25 - v) / 2.5 * (H - M.t - M.b);
   const maxUses = Math.max(...D.points.map(p => p.uses));
@@ -111,7 +138,37 @@
   }
 
   const panels = document.getElementById("panels");
-  const svgs = {}, dotsBy = {}, labsBy = {}, rings = {};
+  const svgs = {}, dotsBy = {}, rings = {}, ellBy = {};
+  const GROUPS = [["liberal-side", p => p.bloc > 1 / 3, "#257de0"], ["restrictive-side", p => p.bloc < -1 / 3, "#f47230"],
+                  ["shared", p => Math.abs(p.bloc) <= 1 / 3, "#9a9a9a"]];
+  const CHI2 = 5.991;  // chi-square, 2 df, 95%
+  function drawEllipses(period, pts) {
+    GROUPS.forEach(([name, test, col]) => {
+      const g = pts.filter(p => p.bloc !== null && test(p));
+      if (g.length < 3) return;
+      const w = g.map(p => p.uses), sw = w.reduce((a, b) => a + b, 0);
+      const mx = g.reduce((a, p, i) => a + w[i] * p.bloc, 0) / sw, my = g.reduce((a, p, i) => a + w[i] * p.acc, 0) / sw;
+      let sxx = 0, syy = 0, sxy = 0;
+      g.forEach((p, i) => { const dx = p.bloc - mx, dy = p.acc - my; sxx += w[i] * dx * dx; syy += w[i] * dy * dy; sxy += w[i] * dx * dy; });
+      sxx /= sw; syy /= sw; sxy /= sw;
+      const tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+      const l1 = Math.max(0, tr / 2 + disc), l2 = Math.max(0, tr / 2 - disc);
+      const ang = Math.abs(sxy) < 1e-12 ? (sxx >= syy ? 0 : Math.PI / 2) : Math.atan2(l1 - sxx, sxy);
+      // trace the ellipse in data space, then map to pixels (axes have different pixel scales)
+      const a = Math.sqrt(CHI2 * l1), b = Math.sqrt(CHI2 * l2), pts2 = [];
+      for (let k = 0; k <= 72; k++) {
+        const t = k / 72 * 2 * Math.PI, ex = a * Math.cos(t), ey = b * Math.sin(t);
+        pts2.push(sx(mx + ex * Math.cos(ang) - ey * Math.sin(ang)) + "," + sy(my + ex * Math.sin(ang) + ey * Math.cos(ang)));
+      }
+      el("polygon", {points: pts2.join(" "), fill: col, "fill-opacity": 0.07, stroke: col, "stroke-width": 1.6,
+                     "stroke-opacity": 0.9, "pointer-events": "none"}, ellBy[period]);
+      const X = sx(mx), Y = sy(my);  // weighted mean: small cross, so it is not mistaken for a claim
+      el("path", {d: "M" + (X - 5) + "," + Y + "H" + (X + 5) + "M" + X + "," + (Y - 5) + "V" + (Y + 5), stroke: col,
+                  "stroke-width": 1.8, "pointer-events": "none"}, ellBy[period]);
+      ellStats.push({period: period, group: name, n: g.length, mean_bloc: mx, mean_acc: my});
+    });
+  }
+  const ellStats = [];
   let pinned = null;
 
   D.periods.forEach(period => {
@@ -133,16 +190,23 @@
     [[1, "+1 accepted"], [0, "0 disputed"], [-1, "−1 rejected"]].forEach(([v, a]) =>
       el("text", {x: M.l - 8, y: sy(v) + 4, "text-anchor": "end"}, ax, a));
     if (period === D.periods[0]) {
-      el("text", {class: "quad", x: sx(-1.2), y: sy(1.17)}, svg, "one-sided, uncontested");
-      el("text", {class: "quad", x: sx(-0.2), y: sy(1.17)}, svg, "consensus");
-      el("text", {class: "quad", x: sx(-0.2), y: sy(-0.12)}, svg, "contested");
+      const q = (x, y, anchor, lines) => { const t = el("text", {class: "quad", x: x, y: y, "text-anchor": anchor}, svg);
+        lines.forEach((l, i) => el("tspan", {x: x, dy: i ? 13 : 0}, t, l)); };
+      q(sx(-1.25) + 2, 14, "start", ["one-sided,", "uncontested"]);
+      q(sx(1.25) - 2, 14, "end", ["one-sided,", "uncontested"]);
+      q(sx(0), 14, "middle", ["consensus"]);
+      q(sx(0) + 6, sy(-0.12), "start", ["contested"]);
     }
     const pts = D.points.filter(p => p.period === period && p.acc !== null)
       .sort((a, b) => b.uses - a.uses);                       // small dots drawn last, on top
-    const gd = el("g", {}, svg), gl = el("g", {}, svg);
+    const clipId = "clip" + D.periods.indexOf(period);
+    const defs = el("defs", {}, svg), cp = el("clipPath", {id: clipId}, defs);
+    el("rect", {x: M.l, y: M.t, width: W - M.l - M.r, height: H - M.t - M.b}, cp);
+    ellBy[period] = el("g", {class: "ell", "clip-path": "url(#" + clipId + ")"}, svg);
+    const gd = el("g", {}, svg);
     rings[period] = el("circle", {fill: "none", stroke: "#191919", "stroke-width": 2.2, r: 0, "pointer-events": "none",
                                   visibility: "hidden"}, svg);
-    dotsBy[period] = []; labsBy[period] = [];
+    dotsBy[period] = [];
     pts.forEach(p => {
       p.cx = sx(p.bloc === null ? 0 : p.bloc); p.cy = sy(p.acc);
       const c = el("circle", {class: "dot", cx: p.cx, cy: p.cy, r: rad(p.uses), fill: colour(p.bloc), tabindex: 0,
@@ -153,11 +217,7 @@
       c.addEventListener("blur", () => { if (!pinned) hide(); });
       dotsBy[period].push(c);
     });
-    pts.slice(0, 10).forEach(p => {
-      if (p.bloc === null) return;
-      const t = el("text", {class: "lab", x: p.cx + rad(p.uses) * 0.7 + 3, y: p.cy - rad(p.uses) * 0.7 - 2}, gl, p.id);
-      t.__id = p.id; labsBy[period].push(t);
-    });
+    drawEllipses(period, pts);
     // nearest-point hover: the pointer only has to be closest (within 28px), not on the dot
     svg.addEventListener("pointermove", ev => {
       if (pinned) return;
@@ -176,6 +236,18 @@
       if (pinned) { pinned = null; hide(); return; }
       if (cur) { pinned = cur.id; select.value = cur.id; }
     });
+  });
+
+  // ellipse toggle and keys
+  const tog = document.getElementById("elltoggle");
+  tog.addEventListener("change", () => panels.classList.toggle("hide-ell", !tog.checked));
+  const ek = document.getElementById("ellkey");
+  GROUPS.forEach(([name, , col]) => {
+    const sv = el("svg", {width: 22, height: 12, "aria-hidden": "true"});
+    el("ellipse", {cx: 11, cy: 6, rx: 9, ry: 4.5, fill: col, "fill-opacity": 0.07, stroke: col, "stroke-width": 1.6}, sv);
+    const sp = document.createElement("span"); sp.style.color = "var(--text2)"; sp.style.fontSize = "12px";
+    sp.appendChild(sv); sp.appendChild(document.createTextNode(" " + name)); sv.style.verticalAlign = "middle";
+    ek.appendChild(sp);
   });
 
   // size legend
@@ -238,7 +310,6 @@
       if (hit) { ring.setAttribute("cx", hit.cx); ring.setAttribute("cy", hit.cy); ring.setAttribute("r", rad(hit.uses) + 2);
                  ring.setAttribute("visibility", "visible"); }
       else ring.setAttribute("visibility", "hidden");
-      labsBy[period].forEach(t => t.classList.toggle("on", t.__id === id));
     });
   }
 
